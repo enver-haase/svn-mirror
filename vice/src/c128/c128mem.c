@@ -1240,52 +1240,24 @@ static void d5xx_store(uint16_t addr, uint8_t value)
 
 uint8_t d7xx_read(uint16_t addr)
 {
-    if (sid_stereo >= 1 && addr >= sid2_address_start && addr < sid2_address_end) {
-        return sid2_read(addr);
-    }
-    if (sid_stereo >= 2 && addr >= sid3_address_start && addr < sid3_address_end) {
-        return sid3_read(addr);
-    }
-    if (sid_stereo >= 3 && addr >= sid4_address_start && addr < sid4_address_end) {
-        return sid4_read(addr);
-    }
-    if (sid_stereo >= 4 && addr >= sid5_address_start && addr < sid5_address_end) {
-        return sid5_read(addr);
-    }
-    if (sid_stereo >= 5 && addr >= sid6_address_start && addr < sid6_address_end) {
-        return sid6_read(addr);
-    }
-    if (sid_stereo >= 6 && addr >= sid7_address_start && addr < sid7_address_end) {
-        return sid7_read(addr);
-    }
-    if (sid_stereo >= 7 && addr >= sid8_address_start && addr < sid8_address_end) {
-        return sid8_read(addr);
+    int chipno;
+
+    for (chipno = 1; chipno <= sid_stereo && chipno < SOUND_SIDS_MAX; chipno++) {
+        if (addr >= sid_address_start[chipno] && addr < sid_address_end[chipno]) {
+            return sid_read_chip_nr(addr, chipno);
+        }
     }
     return vicii_read_phi1();
 }
 
 void d7xx_store(uint16_t addr, uint8_t value)
 {
-    if (sid_stereo >= 1 && addr >= sid2_address_start && addr < sid2_address_end) {
-        sid2_store(addr, value);
-    }
-    if (sid_stereo >= 2 && addr >= sid3_address_start && addr < sid3_address_end) {
-        sid3_store(addr, value);
-    }
-    if (sid_stereo >= 3 && addr >= sid4_address_start && addr < sid4_address_end) {
-        sid4_store(addr, value);
-    }
-    if (sid_stereo >= 4 && addr >= sid5_address_start && addr < sid5_address_end) {
-        sid5_store(addr, value);
-    }
-    if (sid_stereo >= 5 && addr >= sid6_address_start && addr < sid6_address_end) {
-        sid6_store(addr, value);
-    }
-    if (sid_stereo >= 6 && addr >= sid7_address_start && addr < sid7_address_end) {
-        sid7_store(addr, value);
-    }
-    if (sid_stereo >= 7 && addr >= sid8_address_start && addr < sid8_address_end) {
-        sid8_store(addr, value);
+    int chipno;
+
+    for (chipno = 1; chipno <= sid_stereo && chipno < SOUND_SIDS_MAX; chipno++) {
+        if (addr >= sid_address_start[chipno] && addr < sid_address_end[chipno]) {
+            sid_store_chip_nr(addr, value, chipno);
+        }
     }
     vicii.last_cpu_val = value;
 }

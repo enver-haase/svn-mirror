@@ -32,35 +32,10 @@ int sid_resources_init(void);
 int sid_common_resources_init(void);
 void sid_resources_shutdown(void);
 
-int sid_set_sid2_address(int val, void *param);
-int sid_set_sid3_address(int val, void *param);
-int sid_set_sid4_address(int val, void *param);
-int sid_set_sid5_address(int val, void *param);
-int sid_set_sid6_address(int val, void *param);
-int sid_set_sid7_address(int val, void *param);
-int sid_set_sid8_address(int val, void *param);
-int sid_set_sid9_address(int val, void *param);
-int sid_set_sid10_address(int val, void *param);
-
 extern int sid_stereo;
 extern int checking_sid_stereo;
-extern unsigned int sid2_address_start;
-extern unsigned int sid2_address_end;
-extern unsigned int sid3_address_start;
-extern unsigned int sid3_address_end;
-extern unsigned int sid4_address_start;
-extern unsigned int sid4_address_end;
-extern unsigned int sid5_address_start;
-extern unsigned int sid5_address_end;
-extern unsigned int sid6_address_start;
-extern unsigned int sid6_address_end;
-extern unsigned int sid7_address_start;
-extern unsigned int sid7_address_end;
-extern unsigned int sid8_address_start;
-extern unsigned int sid8_address_end;
-extern unsigned int sid9_address_start;
-extern unsigned int sid9_address_end;
-extern unsigned int sid10_address_start;
-extern unsigned int sid10_address_end;
+/* address range of each SID, by its number (0 for the first), the end exclusive */
+extern unsigned int sid_address_start[];
+extern unsigned int sid_address_end[];
 
 #endif
