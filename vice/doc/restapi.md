@@ -73,6 +73,7 @@ then used exactly as `PUT` would use a host file.
 | PUT        | `/v1/machine:resume`      |                        | resume emulation                    |
 | PUT        | `/v1/machine:poweroff`    |                        | quit the emulator                   |
 | GET        | `/v1/machine:readmem`     | `address`, `length`    | memory as the CPU sees it, binary   |
+| GET        | `/v1/machine:menu_screen` |                        | always 404: there is no device menu |
 | PUT        | `/v1/machine:writemem`    | `address`, `data`      | write 1 to 128 bytes given in hex   |
 | POST       | `/v1/machine:writemem`    | `address`, upload      | write the uploaded bytes            |
 | PUT        | `/v1/runners:run_prg`     | `file`                 | autostart a program                 |
@@ -124,9 +125,9 @@ and `unique_id` keys of the hardware are absent — there is no FPGA to report o
 stub in VICE itself (`arch/headless/ui.c`), so emulation keeps running even
 though the call reports success. It works in the GTK3 and SDL builds.
 
-`help` answers exactly what firmware 1.1.0 does, which is a placeholder: a page
+`help` answers exactly what the firmware does, which is a placeholder: a page
 headed "This function provides some help!" saying "Help text.", whatever
-`command` names, with the device's `Content-Type: text_html` (sic). Without
+`command` names. Without
 `command`, or with any other parameter, it fails the device's generic parameter
 check in the device's words ("Function none requires parameter command").
 
@@ -134,10 +135,8 @@ check in the device's words ("Function none requires parameter command").
 as the device's DMA does: `$D020` is the VIC register while I/O is mapped in,
 reading `$E000` gives the KERNAL ROM, and a write under a ROM lands in the RAM
 below it. Reading is a peek, so looking at an I/O register does not acknowledge
-an interrupt the way a real bus read would. The address is read the way firmware
-1.1.0 reads it, with `strtol()` and a range check only: `12zz` is `$0012` and
-`zz` is `$0000`. Later firmware for other Ultimate products rejects those; VICE
-follows Commodore's release.
+an interrupt the way a real bus read would. The address is hex
+digits and nothing else, as in firmware 1.2.1; 1.1.0 read `12zz` as `$0012`.
 
 `machine:poweroff` quits VICE, after the response has gone out. A client that
 switches the machine off expects it to be gone.

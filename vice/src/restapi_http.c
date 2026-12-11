@@ -611,8 +611,7 @@ void restapi_set_html(restapi_response_t *resp, const char *title, const char *t
                               title, text);
 
     restapi_set_binary(resp, (unsigned char *)page, strlen(page));
-    /* sic: the firmware sends "text_html", and clients get what it sends */
-    resp->binary_type = "text_html";
+    resp->binary_type = "text/html";
 }
 
 /** \brief  Append \a text to the comma separated list in \a list */

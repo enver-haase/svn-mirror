@@ -46,7 +46,7 @@ check "GET info"         "$(curl -s -m 5 $B/info)" '"product":"VICE C64SC"'
 check "help needs command" "$(curl -s -m 5 $B/help)" "Function none requires parameter command"
 check "help unknown param" "$(curl -s -m 5 "$B/help?command=x&foo=1")" "Function none does not have parameter foo"
 check "help page"        "$(curl -s -m 5 "$B/help?command=machine")" "<h1>This function provides some help!</h1>"
-check "help as text_html" "$(curl -s -m 5 -o /dev/null -w '%{content_type}' "$B/help?command=machine")" "text_html"
+check "help is HTML"     "$(curl -s -m 5 -o /dev/null -w '%{content_type}' "$B/help?command=machine")" "text/html"
 check "GET drives parses" "$(curl -s -m 5 $B/drives | python3 -c 'import json,sys; json.load(sys.stdin); print("valid-json")')" "valid-json"
 
 print "== runners: host file =="
@@ -127,7 +127,10 @@ check "binary response"  "$(curl -s -m 5 -o /dev/null -w '%{content_type}' "$B/m
 printf '\001\002\003' > $S/three.bin
 check "POST writemem"    "$(curl -s -m 10 -X POST -F file=@$S/three.bin "$B/machine:writemem?address=c000")" '"address":"c000-c002"'
 check "read back"        "$(curl -s -m 5 "$B/machine:readmem?address=c000&length=3" | hex)" "010203"
-check "address as 1.1.0" "$(curl -s -m 5 -X PUT "$B/machine:writemem?address=c0zz&data=00")" '"address":"00c0-00c0"'
+check "address not hex"  "$(curl -s -m 5 -X PUT "$B/machine:writemem?address=c0zz&data=00")" "Invalid address"
+check "address empty"    "$(curl -s -m 5 "$B/machine:readmem?address=")" "Invalid address"
+check "length 0"         "$(curl -s -m 5 "$B/machine:readmem?address=c000&length=0")" "Invalid length"
+check "no menu screen"   "$(curl -s -m 5 -w '%{http_code}' $B/machine:menu_screen)" '"errors":["Menu screen unavailable."]}404'
 check "address too high" "$(curl -s -m 5 "$B/machine:readmem?address=10000")" "Invalid address"
 check "address signed"   "$(curl -s -m 5 "$B/machine:readmem?address=-1")" "Invalid address"
 check "data not hex"     "$(curl -s -m 5 -X PUT "$B/machine:writemem?address=c000&data=0g")" "Invalid char 'g' at position 1."

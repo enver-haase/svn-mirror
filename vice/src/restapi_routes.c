@@ -183,25 +183,23 @@ static int hex_digit(char c)
 static int request_address(restapi_request_t *req, restapi_response_t *resp)
 {
     const char *text = restapi_param(req, "address");
-    long value;
-    int address;
+    int address = 0;
+    int digit;
 
     if (text == NULL) {
         resp->status = RESTAPI_HTTP_BAD_REQUEST;
         restapi_error(resp, "Missing required parameter 'address'.");
         return -1;
     }
-    /* firmware 1.1.0 takes what strtol() makes of it and checks the range
-       only, so "12zz" is $0012 and "zz" is $0000; on its 32 bit long an
-       overflow saturates, which the clamp reproduces on a 64 bit host */
-    value = strtol(text, NULL, 16);
-    if (value > 0x7fffffffL) {
-        value = 0x7fffffffL;
-    } else if (value < -0x7fffffffL - 1) {
-        value = -0x7fffffffL - 1;
+    /* hex digits and nothing else, as the firmware's parse_hex() */
+    digit = (*text == '\0') ? -1 : 0;
+    for (; digit >= 0 && *text != '\0'; text++) {
+        digit = (address > 0xfff) ? -1 : hex_digit(*text);
+        if (digit >= 0) {
+            address = (address << 4) | digit;
+        }
     }
-    address = (int)value;
-    if (address < 0 || address > 0xffff) {
+    if (digit < 0) {
         resp->status = RESTAPI_HTTP_BAD_REQUEST;
         restapi_error(resp, "Invalid address");
         return -1;
@@ -231,7 +229,7 @@ static void route_info(restapi_request_t *req, restapi_response_t *resp)
     lib_free(product);
 }
 
-/** \brief  GET /v1/help, as firmware 1.1.0 answers it
+/** \brief  GET /v1/help, as the firmware answers it
  *
  * The device answers a fixed placeholder page whatever the command, once its
  * generic parameter check (ArgsURI::Validate() in routes.h) has passed: every
@@ -324,7 +322,7 @@ static void route_machine_readmem(restapi_request_t *req, restapi_response_t *re
         return;
     }
     length = restapi_param_int(req, "length", 256);
-    if (length < 0 || length > 65536) {
+    if (length < 1 || length > 65536) {
         resp->status = RESTAPI_HTTP_BAD_REQUEST;
         restapi_error(resp, "Invalid length");
         return;
@@ -343,6 +341,17 @@ static void route_machine_readmem(restapi_request_t *req, restapi_response_t *re
         data[i] = mem_bank_peek(bank, (uint16_t)(address + i), NULL);
     }
     restapi_set_binary(resp, data, (size_t)length);
+}
+
+/** \brief  GET /v1/machine:menu_screen
+ *
+ * The device answers the text screen of its menu, or this error while the menu
+ * is closed. VICE has no such menu, so it is always closed.
+ */
+static void route_machine_menu_screen(restapi_request_t *req, restapi_response_t *resp)
+{
+    resp->status = RESTAPI_HTTP_NOT_FOUND;
+    restapi_error(resp, "Menu screen unavailable.");
 }
 
 /** \brief  Write \a length bytes from \a data at \a address, as the CPU would */
@@ -1239,6 +1248,7 @@ static const route_t routes[] = {
     { RESTAPI_METHOD_PUT,  "machine", "resume", route_machine_resume },
     { RESTAPI_METHOD_PUT,  "machine", "poweroff", route_machine_poweroff },
     { RESTAPI_METHOD_GET,  "machine", "readmem",  route_machine_readmem },
+    { RESTAPI_METHOD_GET,  "machine", "menu_screen", route_machine_menu_screen },
     { RESTAPI_METHOD_PUT,  "machine", "writemem", route_machine_writemem },
     { RESTAPI_METHOD_POST, "machine", "writemem", route_machine_writemem_post },
 
