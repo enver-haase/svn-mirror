@@ -185,12 +185,21 @@ for n in 1.0 1e0 10e-1 0.1e1; do
   check "port $n"        "$(input "$(joy press $n '"up"')")" '{"port":1,"inputs":["up"]}'
 done
 input '{"kind":"release_all"}' > /dev/null
-for n in 1.5 null 2147483648 4294967297 1e99 true '"1"'; do
+for n in 1.5 null 2147483648 4294967297 1e99 1e-99999999999 1e99999999999 true '"1"'; do
   check "port $n"        "$(input "$(joy tap $n '"up"')")" '`port` must be an integer.'
 done
 for n in 01 -01 1. .5 1e +1 0x1 1abc - nul tru; do
   check "port $n"        "$(input "$(joy tap $n '"up"')")" "JSON could not be parsed. Error: -2"
 done
+body(){ curl -s -m 5 -X POST -H 'Content-Type: application/json' -d "$1" $B/machine:input }
+check "cut off"          "$(body '{"events":[')" "Error: -3"
+check "cut off in a string" "$(body '{"eve')" "Error: -3"
+check "a number alone"   "$(body '1')" "Error: -3"
+check "wrong bracket"    "$(body '[1}')" "Error: -2"
+check "two documents"    "$(body '{}{}')" "Error: -2"
+check "32 brackets"      "$(body "${(l:32::[:)}${(l:32::]:)}")" "Error: -2"
+check "31 brackets"      "$(body "${(l:31::[:)}${(l:31::]:)}")" "Root must be an object."
+check "1025 values"      "$(body "[0${(l:2048::,0:)}]")" "The request has more than 1024 JSON values"
 check "comma at the end" "$(input '{"kind":"release_all"},')" "JSON could not be parsed. Error: -2"
 check "control character" "$(input "$(key tap $'"a\tb"')")" "JSON could not be parsed. Error: -2"
 check "escapes"          "$(input "$(key tap '"\u0061"')")" '"inputs":["a"]'

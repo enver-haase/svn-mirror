@@ -48,7 +48,7 @@
 
 #define MAX_BODY        4096
 #define MAX_JSON_VALUES 1024
-#define MAX_JSON_DEPTH  16
+#define MAX_JSON_DEPTH  31
 #define MAX_EVENTS      64
 #define MAX_KEYS        8
 #define MAX_DIRECTIONS  7
@@ -104,12 +104,10 @@ typedef struct json_s {
 /* the firmware's error codes, which its message shows */
 #define JSON_ERROR_INVALID  (-2)
 #define JSON_ERROR_PARTIAL  (-3)
-#define JSON_ERROR_VALUES   (-100)
+#define JSON_ERROR_VALUES   (-1)
 
 typedef struct json_parser_s {
     const char *pos;
-    int values;
-    int error;
 } json_parser_t;
 
 static void json_free(json_t *json)
@@ -133,24 +131,6 @@ static void json_skip_space(json_parser_t *parser)
     }
 }
 
-static int json_fail(json_parser_t *parser)
-{
-    if (parser->error == 0) {
-        parser->error = (*parser->pos == '\0') ? JSON_ERROR_PARTIAL : JSON_ERROR_INVALID;
-    }
-    return -1;
-}
-
-/** \brief  Count one more value, which the firmware's tokenizer limits */
-static int json_count(json_parser_t *parser)
-{
-    if (++parser->values > MAX_JSON_VALUES) {
-        parser->error = JSON_ERROR_VALUES;
-        return -1;
-    }
-    return 0;
-}
-
 /** \brief  Read the four hex digits after the u the parser is at
  *
  * \return  their value, or -1 on error
@@ -163,7 +143,6 @@ static long json_read_hex(json_parser_t *parser)
     parser->pos++;
     for (i = 0; i < 4; i++, parser->pos++) {
         if (!isxdigit((unsigned char)*parser->pos)) {
-            json_fail(parser);
             return -1;
         }
         digits[i] = *parser->pos;
@@ -279,7 +258,6 @@ static char *json_read_string(json_parser_t *parser)
         }
         if (c == '\0') {
             lib_free(text);
-            json_fail(parser);
             return NULL;
         }
         text[length++] = c;
@@ -309,9 +287,6 @@ static int json_read_elements(json_parser_t *parser, json_t *json, char close, i
         json_skip_space(parser);
         if (json->type == JSON_OBJECT) {
             if (*parser->pos != '"') {
-                return json_fail(parser);
-            }
-            if (json_count(parser) < 0) {
                 return -1;
             }
             key = json_read_string(parser);
@@ -321,7 +296,7 @@ static int json_read_elements(json_parser_t *parser, json_t *json, char close, i
             json_skip_space(parser);
             if (*parser->pos != ':') {
                 lib_free(key);
-                return json_fail(parser);
+                return -1;
             }
             parser->pos++;
         }
@@ -340,7 +315,7 @@ static int json_read_elements(json_parser_t *parser, json_t *json, char close, i
             return 0;
         }
         if (*parser->pos != ',') {
-            return json_fail(parser);
+            return -1;
         }
         parser->pos++;
     }
@@ -358,6 +333,74 @@ static const char *skip_digits(const char *pos)
     return pos;
 }
 
+/** \brief  Append \a digit to \a value, unless it gets larger than 2^31
+ *
+ * \return  1 if it fits, else 0
+ */
+static int add_digit(unsigned long *value, int digit)
+{
+    if (*value > (0x80000000UL - (unsigned long)digit) / 10) {
+        return 0;
+    }
+    *value = *value * 10 + (unsigned long)digit;
+    return 1;
+}
+
+/** \brief  Read the number from \a pos to \a end, if its value is an integer of 32 bits
+ *
+ * \return  1 if it is, else 0
+ */
+static int exact_integer(const char *pos, const char *end, long *result)
+{
+    int negative = (*pos == '-');
+    int fraction = 0;
+    unsigned long value = 0;    /* without the zeros at its end */
+    long scale = 0;             /* the power of ten to multiply it with */
+    long zeros = 0;
+
+    for (pos += negative; pos < end && *pos != 'e' && *pos != 'E'; pos++) {
+        if (*pos == '.') {
+            fraction = 1;
+            continue;
+        }
+        scale -= fraction;
+        if (*pos == '0') {
+            zeros++;
+            continue;
+        }
+        for (; zeros > 0 && value != 0; zeros--) {
+            if (!add_digit(&value, 0)) {
+                return 0;
+            }
+        }
+        zeros = 0;
+        if (!add_digit(&value, *pos - '0')) {
+            return 0;
+        }
+    }
+    if (value != 0) {
+        scale += zeros;
+        if (pos < end) {
+            long exponent = strtol(pos + 1, NULL, 10);
+
+            scale += (exponent > 99) ? 99 : (exponent < -9999) ? -9999 : exponent;
+        }
+        if (scale < 0) {
+            return 0;
+        }
+        for (; scale > 0; scale--) {
+            if (!add_digit(&value, 0)) {
+                return 0;
+            }
+        }
+    }
+    if (value == 0x80000000UL && !negative) {
+        return 0;
+    }
+    *result = negative ? -(long)value : (long)value;
+    return 1;
+}
+
 /** \brief  Read a number; it is an integer if its value is one of 32 bits,
  *          also when it is written as 1.0 or 1e3
  */
@@ -366,7 +409,6 @@ static int json_read_number(json_parser_t *parser, json_t *json)
     const char *start = parser->pos;
     const char *pos = start + (*start == '-');
     const char *digits = pos;
-    double value;
 
     pos = skip_digits(pos);
     if (pos != NULL && *digits == '0' && pos != digits + 1) {
@@ -380,13 +422,10 @@ static int json_read_number(json_parser_t *parser, json_t *json)
         pos = skip_digits(pos + (*pos == '+' || *pos == '-'));
     }
     if (pos == NULL) {
-        return json_fail(parser);
+        return -1;
     }
-    /* a double holds every 32 bit integer */
-    value = strtod(start, NULL);
-    if (value >= -2147483648.0 && value <= 2147483647.0 && value == (double)(long)value) {
+    if (exact_integer(start, pos, &json->integer)) {
         json->type = JSON_INTEGER;
-        json->integer = (long)value;
     }
     parser->pos = pos;
     return 0;
@@ -418,11 +457,7 @@ static json_t *json_read_value(json_parser_t *parser, int depth)
     int result = 0;
 
     json_skip_space(parser);
-    if (depth > MAX_JSON_DEPTH) {
-        json_fail(parser);
-        return NULL;
-    }
-    if (json_count(parser) < 0) {
+    if (depth >= MAX_JSON_DEPTH && (*parser->pos == '{' || *parser->pos == '[')) {
         return NULL;
     }
     json = lib_calloc(1, sizeof(json_t));
@@ -451,30 +486,185 @@ static json_t *json_read_value(json_parser_t *parser, int depth)
     return json;
 }
 
-/** \brief  Parse \a text
+/** \brief  A value or name, for json_tokenize() */
+typedef struct json_token_s {
+    char type;              /* { [ " or 0 for a number or a word */
+    int open;               /* its closing bracket is still to come */
+    int size;
+    int parent;
+} json_token_t;
+
+/** \brief  Go over the string at \a pos
+ *
+ * \return  position of its closing quote, or an error
+ */
+static long json_tokenize_string(const char *text, size_t length, size_t pos)
+{
+    int i;
+
+    for (pos++; pos < length && text[pos] != '\0'; pos++) {
+        if (text[pos] == '"') {
+            return (long)pos;
+        }
+        if (text[pos] == '\\' && pos + 1 < length) {
+            pos++;
+            if (text[pos] == 'u') {
+                for (i = 0; i < 4 && pos + 1 < length && text[pos + 1] != '\0'; i++, pos++) {
+                    if (!isxdigit((unsigned char)text[pos + 1])) {
+                        return JSON_ERROR_INVALID;
+                    }
+                }
+            } else if (text[pos] == '\0' || strchr("\"/\\bfrnt", text[pos]) == NULL) {
+                return JSON_ERROR_INVALID;
+            }
+        }
+    }
+    return JSON_ERROR_PARTIAL;
+}
+
+/** \brief  Find the error the firmware's tokenizer finds in \a text
+ *
+ * It runs before the grammar is checked, and what it makes of malformed text
+ * decides which error the device reports. So this takes the same steps as
+ * jsmn (Copyright (c) 2010 Serge Zaitsev, MIT license) does in its strict mode.
+ *
+ * \return  0, or the error
+ */
+static int json_tokenize(const char *text, size_t length)
+{
+    static json_token_t tokens[MAX_JSON_VALUES];
+    int count = 0;
+    int super = -1;         /* the token that gets the next one */
+    int i;
+    size_t pos;
+
+    for (pos = 0; pos < length && text[pos] != '\0'; pos++) {
+        char c = text[pos];
+        char type;
+
+        switch (c) {
+            case ' ':
+            case '\t':
+            case '\r':
+            case '\n':
+                continue;
+            case ':':
+                super = count - 1;
+                continue;
+            case ',':
+                if (super >= 0 && tokens[super].type != '{' && tokens[super].type != '[') {
+                    super = tokens[super].parent;
+                }
+                continue;
+            case '}':
+            case ']':
+                type = (c == '}') ? '{' : '[';
+                if (count == 0) {
+                    return JSON_ERROR_INVALID;
+                }
+                for (i = count - 1; !tokens[i].open && tokens[i].parent >= 0; ) {
+                    i = tokens[i].parent;
+                }
+                if (tokens[i].type != type) {
+                    return JSON_ERROR_INVALID;
+                }
+                if (tokens[i].open) {
+                    tokens[i].open = 0;
+                    super = tokens[i].parent;
+                } else if (super < 0) {
+                    return JSON_ERROR_INVALID;
+                }
+                continue;
+            case '{':
+            case '[':
+                type = c;
+                break;
+            case '"': {
+                long end = json_tokenize_string(text, length, pos);
+
+                if (end < 0) {
+                    return (int)end;
+                }
+                pos = (size_t)end;
+                type = c;
+                break;
+            }
+            default:
+                if (c != '-' && c != 't' && c != 'f' && c != 'n' && !isdigit((unsigned char)c)) {
+                    return JSON_ERROR_INVALID;
+                }
+                if (super >= 0 && (tokens[super].type == '{'
+                                   || (tokens[super].type == '"' && tokens[super].size != 0))) {
+                    return JSON_ERROR_INVALID;
+                }
+                while (pos < length && text[pos] != '\0'
+                       && strchr("\t\r\n ,]}", text[pos]) == NULL) {
+                    if ((unsigned char)text[pos] < 32 || (unsigned char)text[pos] >= 127) {
+                        return JSON_ERROR_INVALID;
+                    }
+                    pos++;
+                }
+                if (pos >= length || text[pos] == '\0') {
+                    return JSON_ERROR_PARTIAL;
+                }
+                pos--;
+                type = '0';
+                break;
+        }
+
+        if (count == MAX_JSON_VALUES) {
+            return JSON_ERROR_VALUES;
+        }
+        if (super >= 0) {
+            if (tokens[super].type == '{' && type != '"') {
+                return JSON_ERROR_INVALID;
+            }
+            tokens[super].size++;
+        }
+        tokens[count].type = type;
+        tokens[count].open = (type == '{' || type == '[');
+        tokens[count].size = 0;
+        tokens[count].parent = super;
+        if (tokens[count].open) {
+            super = count;
+        }
+        count++;
+    }
+    for (i = 0; i < count; i++) {
+        if (tokens[i].open) {
+            return JSON_ERROR_PARTIAL;
+        }
+    }
+    return 0;
+}
+
+/** \brief  Parse \a length characters of \a text, which a NUL follows
  *
  * \param[out]  error   why it failed
  *
  * \return  the root value, or NULL on error
  */
-static json_t *json_parse(const char *text, int *error)
+static json_t *json_parse(const char *text, size_t length, int *error)
 {
     json_parser_t parser;
     json_t *json;
 
+    *error = json_tokenize(text, length);
+    if (*error < 0) {
+        return NULL;
+    }
     parser.pos = text;
-    parser.values = 0;
-    parser.error = 0;
     json = json_read_value(&parser, 0);
     if (json != NULL) {
         json_skip_space(&parser);
-        if (*parser.pos != '\0') {
+        if (parser.pos != text + length) {
             json_free(json);
             json = NULL;
-            json_fail(&parser);
         }
     }
-    *error = parser.error;
+    if (json == NULL) {
+        *error = JSON_ERROR_INVALID;
+    }
     return json;
 }
 
@@ -1482,7 +1672,7 @@ static json_t *request_json(restapi_request_t *req, restapi_response_t *resp)
     text = lib_malloc(req->body_length + 1);
     memcpy(text, req->body, req->body_length);
     text[req->body_length] = '\0';
-    json = json_parse(text, &error);
+    json = json_parse(text, req->body_length, &error);
     lib_free(text);
 
     if (json == NULL) {
