@@ -139,8 +139,8 @@ check "read past FFFF"   "$(curl -s -m 5 "$B/machine:readmem?address=ff00&length
 
 print "== machine:input =="
 input(){ curl -s -m 5 -X POST -H 'Content-Type: application/json' -d "{\"events\":[$1]}" $B/machine:input }
-key(){ print -n "{\"kind\":\"keyboard\",\"transition\":\"$1\",\"inputs\":[$2]}" }
-joy(){ print -n "{\"kind\":\"joystick\",\"port\":$2,\"transition\":\"$1\",\"inputs\":[$3]}" }
+key(){ print -rn -- "{\"kind\":\"keyboard\",\"transition\":\"$1\",\"inputs\":[$2]}" }
+joy(){ print -rn -- "{\"kind\":\"joystick\",\"port\":$2,\"transition\":\"$1\",\"inputs\":[$3]}" }
 peek(){ curl -s -m 5 "$B/machine:readmem?address=$1&length=1" | hex }
 IDLE='{"keyboard":{"inputs":[]},"joysticks":[{"port":1,"inputs":[]},{"port":2,"inputs":[]}],"mouse":{"attached":false,"inputs":[],"pending":0},"errors":[]}'
 curl -s -m 5 -X PUT $B/machine:reboot > /dev/null; sleep 4
@@ -181,6 +181,23 @@ check "no body"          "$(curl -s -m 5 -X POST -H 'Content-Type: application/j
 check "not JSON"         "$(input x)" "JSON could not be parsed. Error: -2"
 check "no events"        "$(input '')" '`events` must contain 1..64 entries.'
 check "unknown key"      "$(input "$(key tap '"nokey"')")" 'events[0]: `nokey` is not a valid keyboard input.'
+for n in 1.0 1e0 10e-1 0.1e1; do
+  check "port $n"        "$(input "$(joy press $n '"up"')")" '{"port":1,"inputs":["up"]}'
+done
+input '{"kind":"release_all"}' > /dev/null
+for n in 1.5 null 2147483648 4294967297 1e99 true '"1"'; do
+  check "port $n"        "$(input "$(joy tap $n '"up"')")" '`port` must be an integer.'
+done
+for n in 01 -01 1. .5 1e +1 0x1 1abc - nul tru; do
+  check "port $n"        "$(input "$(joy tap $n '"up"')")" "JSON could not be parsed. Error: -2"
+done
+check "comma at the end" "$(input '{"kind":"release_all"},')" "JSON could not be parsed. Error: -2"
+check "control character" "$(input "$(key tap $'"a\tb"')")" "JSON could not be parsed. Error: -2"
+check "escapes"          "$(input "$(key tap '"\u0061"')")" '"inputs":["a"]'
+check "surrogate pair"   "$(input "$(key tap '"\ud83d\ude00"')")" $'`\xf0\x9f\x98\x80` is not'
+check "half a pair"      "$(input "$(key tap '"\ud83dx\ude00"')")" '`?x?` is not'
+check "bad escape"       "$(input "$(key tap '"\u00g1"')")" "JSON could not be parsed. Error: -2"
+sleep 1
 check "key twice"        "$(input "$(key tap '"a","a"')")" 'events[0]: `a` appears more than once in `inputs`.'
 check "restore pressed"  "$(input "$(key press '"restore"')")" '`restore` is only valid with transition `tap`.'
 check "port 3"           "$(input "$(joy tap 3 '"up"')")" '`port` must be 1 or 2.'

@@ -88,7 +88,7 @@ typedef enum json_type_e {
     JSON_LIST,
     JSON_STRING,
     JSON_INTEGER,
-    JSON_OTHER      /* true, false, null and fractions */
+    JSON_OTHER      /* true, false, null and any other number */
 } json_type_t;
 
 typedef struct json_s {
@@ -151,6 +151,79 @@ static int json_count(json_parser_t *parser)
     return 0;
 }
 
+/** \brief  Read the four hex digits after the u the parser is at
+ *
+ * \return  their value, or -1 on error
+ */
+static long json_read_hex(json_parser_t *parser)
+{
+    char digits[5] = { 0 };
+    int i;
+
+    parser->pos++;
+    for (i = 0; i < 4; i++, parser->pos++) {
+        if (!isxdigit((unsigned char)*parser->pos)) {
+            json_fail(parser);
+            return -1;
+        }
+        digits[i] = *parser->pos;
+    }
+    return strtol(digits, NULL, 16);
+}
+
+/** \brief  Read the code of an escape, and of the one after it if they are a pair
+ *
+ * \return  the code, with '?' for a zero or half a pair, or -1 on error
+ */
+static long json_read_code(json_parser_t *parser)
+{
+    long code = json_read_hex(parser);
+
+    if (code >= 0xd800 && code < 0xdc00 && parser->pos[0] == '\\' && parser->pos[1] == 'u') {
+        const char *second = parser->pos;
+        long low;
+
+        parser->pos++;
+        low = json_read_hex(parser);
+        if (low < 0) {
+            return -1;
+        }
+        if (low >= 0xdc00 && low < 0xe000) {
+            return 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+        }
+        parser->pos = second;
+    }
+    return (code == 0 || (code >= 0xd800 && code < 0xe000)) ? '?' : code;
+}
+
+/** \brief  Write \a code as UTF-8, which is never longer than its escape
+ *
+ * \return  number of bytes
+ */
+static size_t json_put_code(char *text, long code)
+{
+    if (code < 0x80) {
+        text[0] = (char)code;
+        return 1;
+    }
+    if (code < 0x800) {
+        text[0] = (char)(0xc0 | (code >> 6));
+        text[1] = (char)(0x80 | (code & 0x3f));
+        return 2;
+    }
+    if (code < 0x10000) {
+        text[0] = (char)(0xe0 | (code >> 12));
+        text[1] = (char)(0x80 | ((code >> 6) & 0x3f));
+        text[2] = (char)(0x80 | (code & 0x3f));
+        return 3;
+    }
+    text[0] = (char)(0xf0 | (code >> 18));
+    text[1] = (char)(0x80 | ((code >> 12) & 0x3f));
+    text[2] = (char)(0x80 | ((code >> 6) & 0x3f));
+    text[3] = (char)(0x80 | (code & 0x3f));
+    return 4;
+}
+
 /** \brief  Read the string at the opening quote
  *
  * \return  the string, or NULL on error
@@ -164,7 +237,9 @@ static char *json_read_string(json_parser_t *parser)
     while (*parser->pos != '"') {
         char c = *parser->pos;
 
-        if (c == '\\') {
+        if ((unsigned char)c < 0x20) {
+            c = '\0';
+        } else if (c == '\\') {
             parser->pos++;
             c = *parser->pos;
             switch (c) {
@@ -188,20 +263,14 @@ static char *json_read_string(json_parser_t *parser)
                     c = '\t';
                     break;
                 case 'u': {
-                    /* no name in this API needs one; keep its place */
-                    int i;
+                    long code = json_read_code(parser);
 
-                    for (i = 0; i < 4; i++) {
-                        if (!isxdigit((unsigned char)parser->pos[1])) {
-                            parser->pos++;
-                            lib_free(text);
-                            json_fail(parser);
-                            return NULL;
-                        }
-                        parser->pos++;
+                    if (code < 0) {
+                        lib_free(text);
+                        return NULL;
                     }
-                    c = '?';
-                    break;
+                    length += json_put_code(text + length, code);
+                    continue;
                 }
                 default:
                     c = '\0';
@@ -277,11 +346,56 @@ static int json_read_elements(json_parser_t *parser, json_t *json, char close, i
     }
 }
 
+/** \brief  Skip the digits at \a pos; there has to be one */
+static const char *skip_digits(const char *pos)
+{
+    if (!isdigit((unsigned char)*pos)) {
+        return NULL;
+    }
+    while (isdigit((unsigned char)*pos)) {
+        pos++;
+    }
+    return pos;
+}
+
+/** \brief  Read a number; it is an integer if its value is one of 32 bits,
+ *          also when it is written as 1.0 or 1e3
+ */
+static int json_read_number(json_parser_t *parser, json_t *json)
+{
+    const char *start = parser->pos;
+    const char *pos = start + (*start == '-');
+    const char *digits = pos;
+    double value;
+
+    pos = skip_digits(pos);
+    if (pos != NULL && *digits == '0' && pos != digits + 1) {
+        pos = NULL;
+    }
+    if (pos != NULL && *pos == '.') {
+        pos = skip_digits(pos + 1);
+    }
+    if (pos != NULL && (*pos == 'e' || *pos == 'E')) {
+        pos++;
+        pos = skip_digits(pos + (*pos == '+' || *pos == '-'));
+    }
+    if (pos == NULL) {
+        return json_fail(parser);
+    }
+    /* a double holds every 32 bit integer */
+    value = strtod(start, NULL);
+    if (value >= -2147483648.0 && value <= 2147483647.0 && value == (double)(long)value) {
+        json->type = JSON_INTEGER;
+        json->integer = (long)value;
+    }
+    parser->pos = pos;
+    return 0;
+}
+
 /** \brief  Read a number, true, false or null */
 static int json_read_primitive(json_parser_t *parser, json_t *json)
 {
     static const char * const words[] = { "true", "false", "null" };
-    char *end;
     size_t i;
 
     json->type = JSON_OTHER;
@@ -291,20 +405,7 @@ static int json_read_primitive(json_parser_t *parser, json_t *json)
             return 0;
         }
     }
-    if (*parser->pos != '-' && !isdigit((unsigned char)*parser->pos)) {
-        return json_fail(parser);
-    }
-    json->integer = strtol(parser->pos, &end, 10);
-    if (end == parser->pos) {
-        return json_fail(parser);
-    }
-    if (*end == '.' || *end == 'e' || *end == 'E') {
-        strtod(parser->pos, &end);
-    } else {
-        json->type = JSON_INTEGER;
-    }
-    parser->pos = end;
-    return 0;
+    return json_read_number(parser, json);
 }
 
 /** \brief  Read one value and everything in it
