@@ -491,6 +491,11 @@ int get_joyport_pot_type(void)
                 case JOYPORT_ID_MOUSE_SMART:
                 case JOYPORT_ID_MOUSE_MICROMYS:
                     return JOYPORT_POT_TYPE_DIGITAL;
+                case JOYPORT_ID_JOYSTICK:
+                    if (joystick_inject_pot_active((unsigned int)pot_port1)) {
+                        return JOYPORT_POT_TYPE_DIGITAL;
+                    }
+                    break;
             }
         }
     }
@@ -502,6 +507,11 @@ int get_joyport_pot_type(void)
                 case JOYPORT_ID_MOUSE_SMART:
                 case JOYPORT_ID_MOUSE_MICROMYS:
                     return JOYPORT_POT_TYPE_DIGITAL;
+                case JOYPORT_ID_JOYSTICK:
+                    if (joystick_inject_pot_active((unsigned int)pot_port2)) {
+                        return JOYPORT_POT_TYPE_DIGITAL;
+                    }
+                    break;
             }
         }
     }

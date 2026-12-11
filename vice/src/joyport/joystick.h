@@ -461,6 +461,10 @@ void joystick_clear_all(void);
 void joystick_inject_set(unsigned int joyport, uint16_t value);
 uint16_t joystick_inject_get(unsigned int joyport);
 
+/* POT values set from outside, as a 1351 mouse would */
+void joystick_inject_pot(unsigned int joyport, int active, uint8_t x, uint8_t y);
+int joystick_inject_pot_active(unsigned int joyport);
+
 void joystick_event_playback(CLOCK offset, void *data);
 void joystick_event_delayed_playback(void *data);
 void joystick_register_delay(unsigned int delay);
