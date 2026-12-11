@@ -186,7 +186,69 @@ check "restore pressed"  "$(input "$(key press '"restore"')")" '`restore` is onl
 check "port 3"           "$(input "$(joy tap 3 '"up"')")" '`port` must be 1 or 2.'
 check "bad batch"        "$(input "$(key press '"a"'),$(joy tap 3 '"up"')")" "events[1]"
 check "changes nothing"  "$(curl -s -m 5 $B/machine:input)" "$IDLE"
-check "mouse"            "$(input '{"kind":"mouse","move":{"x":1}}')" "Mouse events are not implemented."
+
+print "== machine:input, the mouse =="
+# a program that copies POT X, POT Y and the lines of port 1 to $C100
+curl -s -m 5 -X PUT $B/machine:reboot > /dev/null; sleep 4
+curl -s -m 5 -X PUT "$B/machine:writemem?address=c000&data=78a9ff8d02dca97f8d00dca200cad0fdad19d48d00c1ad1ad48d01c1ad01dc8d02c14c0bc0" > /dev/null
+printf 'keybuf sys49152\\n\nx\n' | eval $M > /dev/null; sleep 2
+mouse(){ input "{\"kind\":\"mouse\",$1}" }
+# the lowest POT bit is noise
+port1(){ curl -s -m 5 "$B/machine:readmem?address=c100&length=3" | python3 -c "import sys; x,y,j=sys.stdin.buffer.read(); print('%02x %02x %02x' % (x & 0xfe, y & 0xfe, j))" }
+check "no mouse"         "$(port1)" "fe fe ff"
+check "attached"         "$(mouse '"move":{"x":0}')" '"mouse":{"attached":true,"inputs":[],"pending":1}'
+sleep 1
+check "at the origin"    "$(port1)" "00 00 ff"
+mouse '"move":{"x":11,"y":1}' > /dev/null; sleep 1
+check "right and down"   "$(port1)" "16 7e ff"
+mouse '"move":{"x":-11,"y":10}' > /dev/null; sleep 1
+check "left and down"    "$(port1)" "00 6a ff"
+mouse '"move":{"x":127}' > /dev/null; sleep 1
+check "move is limited"  "$(port1)" "7e 6a ff"
+mouse '"move":{"x":-127}' > /dev/null; sleep 1
+mouse '"wheel":{"vertical":1}' > /dev/null; sleep 1
+check "wheel away"       "$(port1)" "00 12 ff"
+mouse '"wheel":{"vertical":-1,"horizontal":1}' > /dev/null; sleep 1
+check "wheel sideways"   "$(port1)" "60 6a ff"
+mouse '"wheel":{"horizontal":-1}' > /dev/null; sleep 1
+check "press left"       "$(mouse '"transition":"press","inputs":["left"]')" '"pending":1'
+sleep 1
+check "is held"          "$(curl -s -m 5 $B/machine:input)" '"mouse":{"attached":true,"inputs":["left"],"pending":0}'
+check "fire"             "$(port1)" "00 6a ef"
+mouse '"transition":"press","inputs":["right","middle"]' > /dev/null; sleep 1
+check "all buttons"      "$(port1)" "00 6a ec"
+check "not a joystick"   "$(curl -s -m 5 $B/machine:input)" '{"port":1,"inputs":[]}'
+mouse '"transition":"release","inputs":["left","middle"]' > /dev/null; sleep 1
+check "release two"      "$(port1)" "00 6a fe"
+check "tap left"         "$(mouse '"transition":"tap","inputs":["left"]')" '"pending":2'
+sleep 1
+check "tap lets go"      "$(port1)" "00 6a fe"
+mouse '"path":[[1,0],[1,1],[0,1]]' > /dev/null; sleep 1
+check "path"             "$(port1)" "04 66 fe"
+check "button 2 wins"    "$(input "$(joy press 1 '"fire2"')")" '"inputs":["fire2"]'
+sleep 1
+check "on the POT lines" "$(port1)" "00 fe fe"
+input "$(joy release 1 '"fire2"')" > /dev/null; sleep 1
+check "and back"         "$(port1)" "04 66 fe"
+check "slow path"        "$(mouse '"interval_ms":1000,"path":[[1,0],[1,0],[1,0],[1,0],[1,0],[1,0],[1,0],[1,0],[1,0],[1,0]]')" '"pending":10'
+check "queue full"       "$(mouse '"wheel":{"vertical":64}' > /dev/null; for i in {1..15}; do mouse '"wheel":{"vertical":64}'; done | tail -c 300)" "The batch needs 64 mouse reports and the queue has room for "
+check "release_all"      "$(input '{"kind":"release_all"}')" "$IDLE"
+sleep 1
+check "mouse gone"       "$(port1)" "fe fe ff"
+mouse '"move":{"x":0}' > /dev/null; sleep 1
+check "stayed in place"  "$(port1 | cut -c7-)" "ff"
+curl -s -m 5 -X PUT $B/machine:reset > /dev/null
+check "reset detaches"   "$(curl -s -m 5 $B/machine:input)" "$IDLE"
+check "nothing to do"    "$(mouse '"kind":"mouse"')" "exactly one of \`inputs\`, \`move\`, \`wheel\`, or \`path\`."
+check "two at once"      "$(mouse '"move":{"x":1},"wheel":{"vertical":1}')" "exactly one of"
+check "move too far"     "$(mouse '"move":{"x":128}')" '`move.x` must be -127..127.'
+check "move nowhere"     "$(mouse '"move":{}')" '`move` must have `x` or `y`.'
+check "unknown member"   "$(mouse '"move":{"z":1}')" 'Unknown field `move.z`.'
+check "wheel at rest"    "$(mouse '"wheel":{"vertical":0}')" '`wheel` must turn at least one wheel.'
+check "bad button"       "$(mouse '"transition":"tap","inputs":["fire"]')" '`fire` is not a valid mouse input.'
+check "bad step"         "$(mouse '"path":[[1,0],[1]]')" '`path[1]` must be an [x, y] pair.'
+check "bad interval"     "$(mouse '"interval_ms":10,"path":[[1,0]]')" '`interval_ms` must be 20..1000.'
+check "stray transition" "$(mouse '"transition":"tap","move":{"x":1}')" '`transition` is only valid with `inputs`.'
 
 print "== files: creating images =="
 C=$S/created; rm -rf $C; mkdir -p $C

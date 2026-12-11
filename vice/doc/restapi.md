@@ -73,8 +73,8 @@ then used exactly as `PUT` would use a host file.
 | PUT        | `/v1/machine:resume`      |                        | resume emulation                    |
 | PUT        | `/v1/machine:poweroff`    |                        | quit the emulator                   |
 | GET        | `/v1/machine:readmem`     | `address`, `length`    | memory as the CPU sees it, binary   |
-| GET        | `/v1/machine:input`       |                        | keys and joystick inputs held       |
-| POST       | `/v1/machine:input`       | JSON body              | press keys, move joysticks          |
+| GET        | `/v1/machine:input`       |                        | keys, joystick and mouse inputs held |
+| POST       | `/v1/machine:input`       | JSON body              | press keys, move joysticks and mouse |
 | GET        | `/v1/machine:menu_screen` |                        | always 404: there is no device menu |
 | PUT        | `/v1/machine:writemem`    | `address`, `data`      | write 1 to 128 bytes given in hex   |
 | POST       | `/v1/machine:writemem`    | `address`, upload      | write the uploaded bytes            |
@@ -133,7 +133,7 @@ headed "This function provides some help!" saying "Help text.", whatever
 `command`, or with any other parameter, it fails the device's generic parameter
 check in the device's words ("Function none requires parameter command").
 
-`machine:input` takes the keyboard, joystick and `release_all` events of
+`machine:input` takes the keyboard, joystick, mouse and `release_all` events of
 firmware 1.2.1, for example
 
     {"events":[{"kind":"keyboard","transition":"tap","inputs":["left_shift","a"]},
@@ -141,8 +141,14 @@ firmware 1.2.1, for example
 
 A key tap lasts two frames of the emulated machine, and the next one starts one
 frame after it ends. Where the device lets a request wait for room in its queue
-of taps, VICE answers 429 once 1024 taps are pending. Mouse events are answered
-with 501.
+of taps, VICE answers 429 once 1024 taps are pending.
+
+The mouse is a 1351 in port 1, which must have a joystick attached, as it does
+by default. It appears with the first mouse event and goes with `release_all` or
+a reset, and never touches the pointer of the host. It behaves as with the
+device's default mouse settings, down to the horizontal wheel moving the pointer
+the other way. One report is sent per frame of the emulated machine, and
+`interval_ms` is rounded to frames.
 
 `machine:readmem` and `machine:writemem` go through the CPU's view of memory,
 as the device's DMA does: `$D020` is the VIC register while I/O is mapped in,

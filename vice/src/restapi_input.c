@@ -5,7 +5,7 @@
  *
  *  Follows firmware 1.2.1 of the C64 Ultimate; the rules and the wording of the
  *  errors are those of software/api/input_api.h and route_input.cc in
- *  GideonZ/1541ultimate. Mouse events are not implemented.
+ *  GideonZ/1541ultimate. The mouse behaves as with the device's default settings.
  */
 
 /*
@@ -40,6 +40,7 @@
 #include "joystick.h"
 #include "keyboard.h"
 #include "lib.h"
+#include "machine.h"
 #include "maincpu.h"
 #include "restapi_http.h"
 #include "restapi_input.h"
@@ -61,6 +62,23 @@
 /* Taps waiting for their turn. The device makes the request wait while its
    queue is full; here that would stop the emulation that empties it. */
 #define MAX_TAPS        1024
+
+/* The mouse. The device sends its reports at least 20ms apart, here it is one
+   per frame. */
+#define MAX_MOUSE_REPORTS   1024
+#define MAX_MOUSE_MOTION    127     /* counts per axis in one report */
+#define MAX_MOUSE_DETENTS   64      /* wheel detents in one event */
+#define MAX_PATH_STEPS      256
+#define MIN_PATH_INTERVAL   20      /* milliseconds */
+#define MAX_PATH_INTERVAL   1000
+#define MOUSE_TAP_FRAMES    2
+#define MOUSE_MOVE_LIMIT    63      /* counts per axis the device moves for one report */
+#define MOUSE_WHEEL_V       20      /* counts the pointer moves for one detent */
+#define MOUSE_WHEEL_H       16
+/* A driver reads the 7 bit POT values once per frame and takes a larger
+   change for one the other way. What waits beyond the second limit is lost. */
+#define MOUSE_POT_STEP      63
+#define MOUSE_POT_BEHIND    (4 * MOUSE_POT_STEP)
 
 /* ------------------------------------------------------------------------- */
 /* JSON                                                                      */
@@ -378,7 +396,10 @@ typedef enum event_kind_e {
     EVENT_KEYS,
     EVENT_JOYSTICK,
     EVENT_RELEASE_ALL,
-    EVENT_MOUSE
+    EVENT_MOUSE_BUTTONS,
+    EVENT_MOUSE_MOVE,
+    EVENT_MOUSE_WHEEL,
+    EVENT_MOUSE_PATH
 } event_kind_t;
 
 typedef enum transition_e {
@@ -399,6 +420,13 @@ typedef struct input_event_s {
     keys_t keys;
     int port;               /* 0 or 1 */
     unsigned int directions;
+    unsigned int buttons;
+    int x;                  /* of a move; right and down are positive */
+    int y;
+    int wheel_v;            /* detents; away from the user and right are positive */
+    int wheel_h;
+    const json_t *path;     /* its steps, part of the request */
+    int interval;           /* milliseconds from one step to the next */
 } input_event_t;
 
 /** \brief  The keys, in the order of the C64 keyboard matrix */
@@ -417,6 +445,14 @@ static const char * const key_names[8][8] = {
 static const char * const direction_names[MAX_DIRECTIONS] = {
     "up", "down", "left", "right", "fire", "fire2", "fire3"
 };
+
+#define MOUSE_BUTTONS   3
+
+/** \brief  Mouse buttons; the index is the bit */
+static const char * const button_names[MOUSE_BUTTONS] = { "left", "right", "middle" };
+
+/** \brief  Joystick lines the buttons share */
+static const unsigned int button_lines[MOUSE_BUTTONS] = { JOYPORT_FIRE, JOYPORT_UP, JOYPORT_DOWN };
 
 /** \brief  \a name as an error message quotes it, cut to 31 characters */
 static const char *preview(const char *name)
@@ -638,6 +674,180 @@ static int parse_joystick_event(const json_t *object, input_event_t *event, char
     return parse_inputs(inputs, event, error);
 }
 
+/** \brief  Get an optional integer member within \a low to \a high
+ *
+ * \param[in]      prefix  name of the object and a dot, for the error message
+ * \param[in,out]  value   keeps its value if there is no such member
+ *
+ * \return  1 if it is there, 0 if not, or -1 on error
+ */
+static int int_member(const json_t *object, const char *prefix, const char *name,
+                      int low, int high, int *value, char **error)
+{
+    const json_t *member = json_get(object, name);
+
+    if (member == NULL) {
+        return 0;
+    }
+    if (member->type != JSON_INTEGER) {
+        return event_error(error, lib_msprintf("`%s%s` must be an integer.", prefix, name));
+    }
+    if (member->integer < low || member->integer > high) {
+        return event_error(error, lib_msprintf("`%s%s` must be %d..%d.", prefix, name, low, high));
+    }
+    *value = (int)member->integer;
+    return 1;
+}
+
+/** \brief  Read two optional integers out of the object member \a name
+ *
+ * \return  number of them that are there, or -1 on error
+ */
+static int parse_pair(const json_t *object, const char *name,
+                      const char *first, const char *second, int limit,
+                      int *first_value, int *second_value, char **error)
+{
+    const json_t *pair = json_get(object, name);
+    const json_t *member;
+    char *prefix;
+    int found, more;
+
+    if (pair->type != JSON_OBJECT) {
+        return event_error(error, lib_msprintf("`%s` must be an object.", name));
+    }
+    for (member = pair->first; member != NULL; member = member->next) {
+        if (strcmp(member->key, first) != 0 && strcmp(member->key, second) != 0) {
+            return event_error(error, lib_msprintf("Unknown field `%s.%s`.", name,
+                                                   preview(member->key)));
+        }
+    }
+    prefix = lib_msprintf("%s.", name);
+    found = int_member(pair, prefix, first, -limit, limit, first_value, error);
+    if (found >= 0) {
+        more = int_member(pair, prefix, second, -limit, limit, second_value, error);
+        found = (more < 0) ? -1 : found + more;
+    }
+    lib_free(prefix);
+    return found;
+}
+
+static int parse_mouse_buttons(const json_t *object, input_event_t *event, char **error)
+{
+    const json_t *inputs;
+    const json_t *entry;
+
+    event->kind = EVENT_MOUSE_BUTTONS;
+    if (parse_transition(object, event, error) < 0) {
+        return -1;
+    }
+    inputs = inputs_member(object, MOUSE_BUTTONS, error);
+    if (inputs == NULL) {
+        return -1;
+    }
+    for (entry = inputs->first; entry != NULL; entry = entry->next) {
+        int i = 0;
+
+        if (entry->type != JSON_STRING) {
+            return event_error(error, lib_strdup("Mouse inputs must be strings."));
+        }
+        while (i < MOUSE_BUTTONS && strcmp(entry->string, button_names[i]) != 0) {
+            i++;
+        }
+        if (i == MOUSE_BUTTONS) {
+            return event_error(error, lib_msprintf("`%s` is not a valid mouse input.",
+                                                   preview(entry->string)));
+        }
+        if (event->buttons & (1U << i)) {
+            return event_error(error, lib_msprintf("`%s` appears more than once in `inputs`.",
+                                                   preview(entry->string)));
+        }
+        event->buttons |= 1U << i;
+    }
+    return 0;
+}
+
+static int parse_mouse_path(const json_t *object, input_event_t *event, char **error)
+{
+    const json_t *path = json_get(object, "path");
+    const json_t *step;
+    int i = 0;
+
+    event->kind = EVENT_MOUSE_PATH;
+    if (path->type != JSON_LIST) {
+        return event_error(error, lib_strdup("`path` must be an array of [x, y] steps."));
+    }
+    if (path->count < 1 || path->count > MAX_PATH_STEPS) {
+        return event_error(error, lib_msprintf("`path` must contain 1..%d steps.", MAX_PATH_STEPS));
+    }
+    for (step = path->first; step != NULL; step = step->next, i++) {
+        const json_t *value;
+
+        if (step->type != JSON_LIST || step->count != 2) {
+            return event_error(error, lib_msprintf("`path[%d]` must be an [x, y] pair.", i));
+        }
+        for (value = step->first; value != NULL; value = value->next) {
+            if (value->type != JSON_INTEGER) {
+                return event_error(error, lib_msprintf("`path[%d]` must hold integers.", i));
+            }
+            if (value->integer < -MAX_MOUSE_MOTION || value->integer > MAX_MOUSE_MOTION) {
+                return event_error(error, lib_msprintf("`path[%d]` values must be -%d..%d.", i,
+                                                       MAX_MOUSE_MOTION, MAX_MOUSE_MOTION));
+            }
+        }
+    }
+    event->path = path;
+    event->interval = MIN_PATH_INTERVAL;
+    return (int_member(object, "", "interval_ms", MIN_PATH_INTERVAL, MAX_PATH_INTERVAL,
+                       &event->interval, error) < 0) ? -1 : 0;
+}
+
+static int parse_mouse_event(const json_t *object, input_event_t *event, char **error)
+{
+    static const char * const allowed[] = {
+        "kind", "inputs", "transition", "move", "wheel", "path", "interval_ms", NULL
+    };
+    int inputs = json_get(object, "inputs") != NULL;
+    int move = json_get(object, "move") != NULL;
+    int wheel = json_get(object, "wheel") != NULL;
+    int path = json_get(object, "path") != NULL;
+    int found;
+
+    if (check_members(object, allowed, error) < 0) {
+        return -1;
+    }
+    if (inputs + move + wheel + path != 1) {
+        return event_error(error, lib_strdup("A mouse event needs exactly one of `inputs`, "
+                                             "`move`, `wheel`, or `path`."));
+    }
+    if (!inputs && json_get(object, "transition") != NULL) {
+        return event_error(error, lib_strdup("`transition` is only valid with `inputs`."));
+    }
+    if (!path && json_get(object, "interval_ms") != NULL) {
+        return event_error(error, lib_strdup("`interval_ms` is only valid with `path`."));
+    }
+    if (inputs) {
+        return parse_mouse_buttons(object, event, error);
+    }
+    if (path) {
+        return parse_mouse_path(object, event, error);
+    }
+    if (move) {
+        event->kind = EVENT_MOUSE_MOVE;
+        found = parse_pair(object, "move", "x", "y", MAX_MOUSE_MOTION, &event->x, &event->y, error);
+        if (found == 0) {
+            return event_error(error, lib_strdup("`move` must have `x` or `y`."));
+        }
+    } else {
+        event->kind = EVENT_MOUSE_WHEEL;
+        found = parse_pair(object, "wheel", "vertical", "horizontal", MAX_MOUSE_DETENTS,
+                           &event->wheel_v, &event->wheel_h, error);
+        if (found >= 0 && event->wheel_v == 0 && event->wheel_h == 0) {
+            return event_error(error, lib_strdup("`wheel` must turn at least one wheel."));
+        }
+    }
+    return (found < 0) ? -1 : 0;
+}
+
 static int parse_event(const json_t *json, input_event_t *event, char **error)
 {
     static const char * const release_all[] = { "kind", NULL };
@@ -658,8 +868,7 @@ static int parse_event(const json_t *json, input_event_t *event, char **error)
         return parse_joystick_event(json, event, error);
     }
     if (strcmp(kind, "mouse") == 0) {
-        event->kind = EVENT_MOUSE;
-        return 0;
+        return parse_mouse_event(json, event, error);
     }
     if (strcmp(kind, "release_all") == 0) {
         event->kind = EVENT_RELEASE_ALL;
@@ -732,6 +941,33 @@ static unsigned int tapped_directions[2];
 static int direction_frames[2][MAX_DIRECTIONS];
 static unsigned int applied_directions[2];
 
+/** \brief  What the mouse does next */
+typedef struct mouse_report_s {
+    unsigned int buttons;
+    int x;
+    int y;
+    int wheel_v;
+    int wheel_h;
+    int wait;               /* frames after the previous report */
+} mouse_report_t;
+
+typedef struct mouse_axis_s {
+    int shown;              /* POT value */
+    int behind;             /* POT counts still to show */
+} mouse_axis_t;
+
+static int mouse_attached = 0;
+static unsigned int mouse_buttons = 0;
+static mouse_axis_t mouse_x;    /* the pointer stays where it is while there is no mouse */
+static mouse_axis_t mouse_y;
+
+/** \brief  Reports waiting for their turn, a ring buffer */
+static mouse_report_t mouse_reports[MAX_MOUSE_REPORTS];
+static int mouse_first = 0;
+static int mouse_count = 0;
+static unsigned int mouse_last_buttons = 0; /* as the last of them leaves them */
+static int mouse_frames = 0;                /* frames since the previous report */
+
 static void apply_keys(void)
 {
     int row, col;
@@ -758,13 +994,185 @@ static void apply_keys(void)
 static void apply_directions(int port)
 {
     unsigned int wanted = held_directions[port] | tapped_directions[port];
+    int i;
 
+    if (port == JOYPORT_1) {
+        for (i = 0; i < MOUSE_BUTTONS; i++) {
+            if (mouse_buttons & (1U << i)) {
+                wanted |= button_lines[i];
+            }
+        }
+    }
     if (wanted != applied_directions[port]) {
         unsigned int other = joystick_inject_get((unsigned int)port) & ~applied_directions[port];
 
         joystick_inject_set((unsigned int)port, (uint16_t)(other | wanted));
         applied_directions[port] = wanted;
     }
+}
+
+/** \brief  Put the pointer on the POT lines of port 1, or leave them alone */
+static void apply_pots(void)
+{
+    joystick_inject_pot(JOYPORT_1, mouse_attached,
+                        (uint8_t)(mouse_x.shown & 0x7f), (uint8_t)(mouse_y.shown & 0x7f));
+}
+
+static int clamp(int value, int limit)
+{
+    return (value > limit) ? limit : (value < -limit) ? -limit : value;
+}
+
+/** \brief  Move \a axis by \a counts; a 1351 changes the POT value by two for each */
+static void move_axis(mouse_axis_t *axis, int counts)
+{
+    axis->behind = clamp(axis->behind + 2 * counts, MOUSE_POT_BEHIND);
+}
+
+static void show_axis(mouse_axis_t *axis)
+{
+    int step = clamp(axis->behind, MOUSE_POT_STEP);
+
+    axis->shown = (axis->shown + step) & 0x7f;
+    axis->behind -= step;
+}
+
+/** \brief  Send the report that is due, if any, and move the pointer on */
+static void mouse_poll_frame(void)
+{
+    if (!mouse_attached) {
+        return;
+    }
+    mouse_frames++;
+    if (mouse_count > 0 && mouse_frames >= mouse_reports[mouse_first].wait) {
+        const mouse_report_t *report = &mouse_reports[mouse_first];
+
+        mouse_buttons = report->buttons;
+        move_axis(&mouse_x, clamp(report->x, MOUSE_MOVE_LIMIT) - report->wheel_h * MOUSE_WHEEL_H);
+        move_axis(&mouse_y, report->wheel_v * MOUSE_WHEEL_V - clamp(report->y, MOUSE_MOVE_LIMIT));
+        mouse_first = (mouse_first + 1) % MAX_MOUSE_REPORTS;
+        mouse_count--;
+        mouse_frames = 0;
+    }
+    show_axis(&mouse_x);
+    show_axis(&mouse_y);
+    apply_pots();
+}
+
+/** \brief  Number of reports \a event adds */
+static int mouse_reports_for(const input_event_t *event)
+{
+    switch (event->kind) {
+        case EVENT_MOUSE_BUTTONS:
+            return (event->transition == TRANSITION_TAP) ? 2 : 1;
+        case EVENT_MOUSE_MOVE:
+            return 1;
+        case EVENT_MOUSE_WHEEL:
+            return abs(event->wheel_v) + abs(event->wheel_h);
+        case EVENT_MOUSE_PATH:
+            return event->path->count;
+        default:
+            return 0;
+    }
+}
+
+static void add_report(int x, int y, int wheel_v, int wheel_h, int wait)
+{
+    mouse_report_t *report = &mouse_reports[(mouse_first + mouse_count) % MAX_MOUSE_REPORTS];
+
+    report->buttons = mouse_last_buttons;
+    report->x = x;
+    report->y = y;
+    report->wheel_v = wheel_v;
+    report->wheel_h = wheel_h;
+    report->wait = wait;
+    mouse_count++;
+}
+
+/** \brief  Queue the reports of a mouse event; the caller has checked the room */
+static void apply_mouse_event(const input_event_t *event)
+{
+    const json_t *step;
+    int i, wait;
+
+    if (!mouse_attached) {
+        mouse_attached = 1;
+        mouse_frames = 0;
+        mouse_x.behind = 0;
+        mouse_y.behind = 0;
+        apply_pots();
+    }
+    switch (event->kind) {
+        case EVENT_MOUSE_BUTTONS:
+            if (event->transition == TRANSITION_RELEASE) {
+                mouse_last_buttons &= ~event->buttons;
+            } else {
+                mouse_last_buttons |= event->buttons;
+            }
+            add_report(0, 0, 0, 0, 0);
+            if (event->transition == TRANSITION_TAP) {
+                mouse_last_buttons &= ~event->buttons;
+                add_report(0, 0, 0, 0, MOUSE_TAP_FRAMES);
+            }
+            break;
+        case EVENT_MOUSE_MOVE:
+            add_report(event->x, event->y, 0, 0, 0);
+            break;
+        case EVENT_MOUSE_WHEEL:
+            for (i = 0; i < abs(event->wheel_v); i++) {
+                add_report(0, 0, (event->wheel_v > 0) ? 1 : -1, 0, 0);
+            }
+            for (i = 0; i < abs(event->wheel_h); i++) {
+                add_report(0, 0, 0, (event->wheel_h > 0) ? 1 : -1, 0);
+            }
+            break;
+        case EVENT_MOUSE_PATH:
+            /* milliseconds to frames, rounded */
+            wait = (int)((event->interval * machine_get_cycles_per_second() / 1000
+                          + machine_get_cycles_per_frame() / 2) / machine_get_cycles_per_frame());
+            for (step = event->path->first; step != NULL; step = step->next) {
+                add_report((int)step->first->integer, (int)step->first->next->integer, 0, 0,
+                           (step == event->path->first) ? 0 : wait);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+/** \brief  Take the mouse away, so port 1 is a joystick port again */
+static void release_mouse(void)
+{
+    mouse_attached = 0;
+    mouse_buttons = 0;
+    mouse_last_buttons = 0;
+    mouse_count = 0;
+    apply_pots();
+}
+
+/** \brief  Check that the reports of a batch fit into the queue
+ *
+ * A `release_all` empties it, but what comes before that is queued too.
+ *
+ * \return  1 if they do, else 0
+ */
+static int mouse_batch_fits(const input_event_t *events, int count, int *needed, int *room)
+{
+    int i;
+
+    *needed = 0;
+    *room = MAX_MOUSE_REPORTS - mouse_count;
+    for (i = 0; i < count; i++) {
+        if (events[i].kind == EVENT_RELEASE_ALL) {
+            if (*needed > *room) {
+                return 0;
+            }
+            *needed = 0;
+            *room = MAX_MOUSE_REPORTS;
+        }
+        *needed += mouse_reports_for(&events[i]);
+    }
+    return *needed <= *room;
 }
 
 void restapi_input_release_all(void)
@@ -777,6 +1185,7 @@ void restapi_input_release_all(void)
     memset(held_directions, 0, sizeof(held_directions));
     memset(tapped_directions, 0, sizeof(tapped_directions));
     memset(direction_frames, 0, sizeof(direction_frames));
+    release_mouse();
 
     apply_keys();
     apply_directions(JOYPORT_1);
@@ -794,6 +1203,7 @@ void restapi_input_poll(void)
     }
     last_clk = maincpu_clk;
 
+    mouse_poll_frame();
     for (port = 0; port < 2; port++) {
         for (i = 0; i < MAX_DIRECTIONS; i++) {
             if (direction_frames[port][i] > 0 && --direction_frames[port][i] == 0) {
@@ -926,7 +1336,17 @@ static void add_state(restapi_response_t *resp, const keys_t *answered)
     lib_free(ports[0]);
     lib_free(ports[1]);
 
-    restapi_add_raw(resp, "mouse", "{\"attached\":false,\"inputs\":[],\"pending\":0}");
+    names = lib_strdup("");
+    for (i = 0; i < MOUSE_BUTTONS; i++) {
+        if (mouse_buttons & (1U << i)) {
+            names = append_name(names, button_names[i]);
+        }
+    }
+    json = lib_msprintf("{\"attached\":%s,\"inputs\":[%s],\"pending\":%d}",
+                        mouse_attached ? "true" : "false", names, mouse_count);
+    restapi_add_raw(resp, "mouse", json);
+    lib_free(json);
+    lib_free(names);
 }
 
 void restapi_input_get(restapi_request_t *req, restapi_response_t *resp)
@@ -984,13 +1404,13 @@ void restapi_input_post(restapi_request_t *req, restapi_response_t *resp)
     char *error = NULL;
     keys_t answered;
     int new_taps = 0;
-    int count, index, i;
+    int count, index, needed, room, i;
 
     if (json == NULL) {
         return;
     }
+    /* the events point into it */
     count = parse_batch(json, events, &index, &error);
-    json_free(json);
     if (count < 0) {
         resp->status = RESTAPI_HTTP_BAD_REQUEST;
         if (index >= 0) {
@@ -999,16 +1419,12 @@ void restapi_input_post(restapi_request_t *req, restapi_response_t *resp)
             restapi_error(resp, "%s", error);
         }
         lib_free(error);
+        json_free(json);
         return;
     }
 
     /* a batch that cannot be applied as a whole changes nothing */
     for (i = 0; i < count; i++) {
-        if (events[i].kind == EVENT_MOUSE) {
-            resp->status = RESTAPI_HTTP_NOT_IMPLEMENTED;
-            restapi_error(resp, "events[%d]: Mouse events are not implemented.", i);
-            return;
-        }
         if (events[i].kind == EVENT_KEYS && events[i].transition == TRANSITION_TAP) {
             new_taps++;
         }
@@ -1017,6 +1433,14 @@ void restapi_input_post(restapi_request_t *req, restapi_response_t *resp)
         resp->status = RESTAPI_HTTP_TOO_MANY_REQUESTS;
         restapi_error(resp, "The batch needs %d key taps and the queue has room for %d.",
                       new_taps, MAX_TAPS - tap_count);
+        json_free(json);
+        return;
+    }
+    if (!mouse_batch_fits(events, count, &needed, &room)) {
+        resp->status = RESTAPI_HTTP_TOO_MANY_REQUESTS;
+        restapi_error(resp, "The batch needs %d mouse reports and the queue has room for %d; "
+                      "wait for `mouse.pending` to fall.", needed, room);
+        json_free(json);
         return;
     }
 
@@ -1033,9 +1457,11 @@ void restapi_input_post(restapi_request_t *req, restapi_response_t *resp)
                 restapi_input_release_all();
                 memset(&answered, 0, sizeof(answered));
                 break;
-            case EVENT_MOUSE:
+            default:
+                apply_mouse_event(&events[i]);
                 break;
         }
     }
+    json_free(json);
     add_state(resp, &answered);
 }

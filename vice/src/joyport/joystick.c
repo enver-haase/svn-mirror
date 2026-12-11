@@ -137,6 +137,13 @@ static joystick_values_t latch_joystick_value = { .last_used_joyport = JOYPORT_M
    is latched so host joystick events and clears don't affect them. */
 static uint16_t inject_joystick_value[JOYPORT_MAX_PORTS] = { 0 };
 
+/* POT values set by joystick_inject_pot() */
+static struct {
+    int active;
+    uint8_t x;
+    uint8_t y;
+} inject_pot[JOYPORT_MAX_PORTS];
+
 /* mapping of the joystick ports */
 int joystick_port_map[JOYPORT_MAX_PORTS] = { 0 };
 
@@ -398,6 +405,36 @@ uint16_t joystick_inject_get(unsigned int joyport)
         return 0;
     }
     return inject_joystick_value[joyport];
+}
+
+/** \brief  Put a digital device's values on the POT lines of a joystick port
+ *
+ * \param[in]   joyport port index (JOYPORT_1 etc.)
+ * \param[in]   active  whether to use \a x and \a y
+ * \param[in]   x       POT X value
+ * \param[in]   y       POT Y value
+ */
+void joystick_inject_pot(unsigned int joyport, int active, uint8_t x, uint8_t y)
+{
+    if (joyport >= JOYPORT_MAX_PORTS) {
+        return;
+    }
+    inject_pot[joyport].active = active;
+    inject_pot[joyport].x = x;
+    inject_pot[joyport].y = y;
+}
+
+/** \brief  Check if joystick_inject_pot() drives the POT lines of a joystick port
+ *
+ * Buttons 2 and 3 of the joystick, which use the lines too, take precedence.
+ *
+ * \param[in]   joyport port index (JOYPORT_1 etc.)
+ */
+int joystick_inject_pot_active(unsigned int joyport)
+{
+    return joyport < JOYPORT_MAX_PORTS
+           && inject_pot[joyport].active
+           && !(joystick_value[joyport] & (JOYPAD_FIRE2 | JOYPAD_FIRE3));
 }
 
 void joystick_clear(unsigned int joyport)
@@ -750,12 +787,18 @@ static uint8_t read_joystick(int port)
 static uint8_t read_potx(int port)
 {
     /* printf("read_potx %d %02x %02x %02x\n", port, joystick_value[port + 1]); */
+    if (joystick_inject_pot_active((unsigned int)port)) {
+        return inject_pot[port].x;
+    }
     return (joystick_value[port] & JOYPAD_FIRE2) ? 0x00 : 0xff;
 }
 
 static uint8_t read_poty(int port)
 {
     /* printf("read_poty %d %02x %02x %02x\n", port, joystick_value[port + 1]); */
+    if (joystick_inject_pot_active((unsigned int)port)) {
+        return inject_pot[port].y;
+    }
     return (joystick_value[port] & JOYPAD_FIRE3) ? 0x00 : 0xff;
 }
 
