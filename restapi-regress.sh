@@ -28,10 +28,14 @@ PY
 drive_a(){ curl -s -m 5 $B/drives | python3 -c "import json,sys; d=json.load(sys.stdin)['drives'][0]['a']; print(d['$1'])" }
 
 # -9: an emulator stuck in a loop ignores SIGTERM and would keep the port
-pkill -9 -f "x64sc -restapi" 2>/dev/null; sleep 1
+pkill -9 -f "x64sc -config .*vicerc -restapi" 2>/dev/null; sleep 1
 cd $V/src
+# a configuration of its own: with SaveResourcesOnExit set, the emulator would
+# write the state the tests leave behind into the user's. VICE drops whatever
+# comes before -config.
+rm -f $S/vicerc
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy VICE_DATADIR=$V/data \
-  ./x64sc -restapi -restapiaddress ip4://127.0.0.1:8464 \
+  ./x64sc -config $S/vicerc -restapi -restapiaddress ip4://127.0.0.1:8464 \
           -remotemonitor -remotemonitoraddress ip4://127.0.0.1:6510 \
           -sounddev dummy -warp > $S/regress.log 2>&1 &
 sleep 8
@@ -212,11 +216,11 @@ curl -s -m 10 -X POST -F image=@$S/test.d64 $B/drives/b:mount > /dev/null
 BEFORE=$(ls $T/vice.* 2>/dev/null | wc -l | tr -d ' ')
 check "poweroff answers" "$(curl -s -m 5 -X PUT $B/machine:poweroff)" '"errors":[]'
 sleep 3
-pgrep -f "x64sc -restapi" > /dev/null && bad "emulator still running after poweroff" || ok "emulator quit"
+pgrep -f "x64sc -config .*vicerc -restapi" > /dev/null && bad "emulator still running after poweroff" || ok "emulator quit"
 AFTER=$(ls $T/vice.* 2>/dev/null | wc -l | tr -d ' ')
 [[ $AFTER -lt $BEFORE ]] && ok "temp files removed on exit ($BEFORE -> $AFTER)" || bad "temp files left behind ($BEFORE -> $AFTER)"
 
-pkill -f "x64sc -restapi" 2>/dev/null
+pkill -f "x64sc -config .*vicerc -restapi" 2>/dev/null
 print ""
 print "RESULT: $pass passed, $fail failed"
 (( fail == 0 ))
