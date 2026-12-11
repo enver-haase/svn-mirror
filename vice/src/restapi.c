@@ -50,6 +50,7 @@
 #include "resources.h"
 #include "restapi.h"
 #include "restapi_http.h"
+#include "restapi_input.h"
 #include "restapi_routes.h"
 #include "restapi_sidplay.h"
 #include "util.h"
@@ -347,6 +348,7 @@ void restapi_vsync_hook(void)
     /* a SID tune started over the API is handed to the player cartridge
        across several frames */
     restapi_sidplay_poll();
+    restapi_input_poll();
 
     if (vice_network_select_poll_one(listen_socket) > 0) {
         vice_network_socket_t *incoming = vice_network_accept(listen_socket);

@@ -251,6 +251,7 @@ noinst_HEADERS = \
 	resources.h \
 	restapi.h \
 	restapi_http.h \
+	restapi_input.h \
 	restapi_routes.h \
 	restapi_sidcrt.h \
 	restapi_sidplay.h \
@@ -710,6 +711,7 @@ endif
 restapi_sources = \
 	restapi.c \
 	restapi_http.c \
+	restapi_input.c \
 	restapi_routes.c \
 	restapi_sidplay.c
 

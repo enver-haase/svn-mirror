@@ -137,6 +137,57 @@ check "data not hex"     "$(curl -s -m 5 -X PUT "$B/machine:writemem?address=c00
 check "write past FFFF"  "$(curl -s -m 5 -X PUT "$B/machine:writemem?address=ffff&data=0000")" 'exceeds location $FFFF'
 check "read past FFFF"   "$(curl -s -m 5 "$B/machine:readmem?address=ff00&length=512")" 'exceeds location $FFFF'
 
+print "== machine:input =="
+input(){ curl -s -m 5 -X POST -H 'Content-Type: application/json' -d "{\"events\":[$1]}" $B/machine:input }
+key(){ print -n "{\"kind\":\"keyboard\",\"transition\":\"$1\",\"inputs\":[$2]}" }
+joy(){ print -n "{\"kind\":\"joystick\",\"port\":$2,\"transition\":\"$1\",\"inputs\":[$3]}" }
+peek(){ curl -s -m 5 "$B/machine:readmem?address=$1&length=1" | hex }
+IDLE='{"keyboard":{"inputs":[]},"joysticks":[{"port":1,"inputs":[]},{"port":2,"inputs":[]}],"mouse":{"attached":false,"inputs":[],"pending":0},"errors":[]}'
+curl -s -m 5 -X PUT $B/machine:reboot > /dev/null; sleep 4
+check "nothing held"     "$(curl -s -m 5 $B/machine:input)" "$IDLE"
+typed=()
+for k in print 6 star 7 return; do
+  [[ $k == print ]] && k=(p r i n t)
+  for c in $k; do typed+=("$(key tap "\"$c\"")"); done
+done
+check "taps answered"    "$(input "${(j:,:)typed}")" '"keyboard":{"inputs":["return","r","6","t","7","i","n","p","star"]}'
+sleep 2
+[[ $(screen "^.*  *42 *$") -gt 0 ]] && ok "typed a PRINT statement" || bad "typed keys not executed"
+check "taps let go"      "$(curl -s -m 5 $B/machine:input)" "$IDLE"
+check "press"            "$(input "$(key press '"left_shift","a"')")" '"inputs":["a","left_shift"]'
+sleep 1
+check "KERNAL sees A"    "$(peek 00cb)" "0a"
+check "and SHIFT"        "$(peek 028d)" "01"
+check "release"          "$(input "$(key release '"a"')")" '"inputs":["left_shift"]'
+sleep 1
+check "KERNAL sees no key" "$(peek 00cb)" "40"
+check "release_all"      "$(input '{"kind":"release_all"}')" "$IDLE"
+check "joystick press"   "$(input "$(joy press 2 '"up","fire"')")" '{"port":2,"inputs":["up","fire"]}'
+curl -s -m 5 -X PUT "$B/machine:writemem?address=dc00&data=7f" > /dev/null
+check "port 2 lines"     "$(peek dc00)" "6e"
+check "joystick port 1"  "$(input "$(joy press 1 '"left","fire2"')")" '{"port":1,"inputs":["left","fire2"]}'
+check "port 1 lines"     "$(peek dc01)" "fb"
+check "joystick release" "$(input "$(joy release 2 '"up"')")" '{"port":2,"inputs":["fire"]}'
+check "reset lets go"    "$(curl -s -m 5 -X PUT $B/machine:reset; curl -s -m 5 $B/machine:input)" "$IDLE"
+sleep 4
+check "joystick tap"     "$(input "$(joy tap 2 '"fire"')")" '{"port":2,"inputs":["fire"]}'
+sleep 1
+check "tap lets go"      "$(curl -s -m 5 $B/machine:input)" "$IDLE"
+curl -s -m 5 -X PUT "$B/machine:writemem?address=d020&data=05" > /dev/null
+input "$(key tap '"run_stop","restore"')" > /dev/null; sleep 2
+check "RUN/STOP+RESTORE" "$(peek d020)" "fe"
+check "not JSON type"    "$(curl -s -m 5 -X POST -d '{}' $B/machine:input)" "Content type should be 'application/json'."
+check "no body"          "$(curl -s -m 5 -X POST -H 'Content-Type: application/json' $B/machine:input)" "Request body is required."
+check "not JSON"         "$(input x)" "JSON could not be parsed. Error: -2"
+check "no events"        "$(input '')" '`events` must contain 1..64 entries.'
+check "unknown key"      "$(input "$(key tap '"nokey"')")" 'events[0]: `nokey` is not a valid keyboard input.'
+check "key twice"        "$(input "$(key tap '"a","a"')")" 'events[0]: `a` appears more than once in `inputs`.'
+check "restore pressed"  "$(input "$(key press '"restore"')")" '`restore` is only valid with transition `tap`.'
+check "port 3"           "$(input "$(joy tap 3 '"up"')")" '`port` must be 1 or 2.'
+check "bad batch"        "$(input "$(key press '"a"'),$(joy tap 3 '"up"')")" "events[1]"
+check "changes nothing"  "$(curl -s -m 5 $B/machine:input)" "$IDLE"
+check "mouse"            "$(input '{"kind":"mouse","move":{"x":1}}')" "Mouse events are not implemented."
+
 print "== files: creating images =="
 C=$S/created; rm -rf $C; mkdir -p $C
 check "create_d64"       "$(curl -s -m 5 -X PUT "$B/files$C/a.d64:create_d64?diskname=hello%2Cab")" '"bytes_written":174848'

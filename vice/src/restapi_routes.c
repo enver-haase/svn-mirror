@@ -59,6 +59,7 @@
 #include "resources.h"
 #include "restapi.h"
 #include "restapi_http.h"
+#include "restapi_input.h"
 #include "restapi_routes.h"
 #include "restapi_sidplay.h"
 #include "ui.h"
@@ -262,11 +263,13 @@ static void route_help(restapi_request_t *req, restapi_response_t *resp)
 static void route_machine_reset(restapi_request_t *req, restapi_response_t *resp)
 {
     machine_trigger_reset(MACHINE_RESET_MODE_RESET_CPU);
+    restapi_input_release_all();
 }
 
 static void route_machine_reboot(restapi_request_t *req, restapi_response_t *resp)
 {
     machine_trigger_reset(MACHINE_RESET_MODE_POWER_CYCLE);
+    restapi_input_release_all();
 }
 
 static void route_machine_pause(restapi_request_t *req, restapi_response_t *resp)
@@ -1248,6 +1251,8 @@ static const route_t routes[] = {
     { RESTAPI_METHOD_PUT,  "machine", "resume", route_machine_resume },
     { RESTAPI_METHOD_PUT,  "machine", "poweroff", route_machine_poweroff },
     { RESTAPI_METHOD_GET,  "machine", "readmem",  route_machine_readmem },
+    { RESTAPI_METHOD_GET,  "machine", "input",  restapi_input_get },
+    { RESTAPI_METHOD_POST, "machine", "input",  restapi_input_post },
     { RESTAPI_METHOD_GET,  "machine", "menu_screen", route_machine_menu_screen },
     { RESTAPI_METHOD_PUT,  "machine", "writemem", route_machine_writemem },
     { RESTAPI_METHOD_POST, "machine", "writemem", route_machine_writemem_post },
